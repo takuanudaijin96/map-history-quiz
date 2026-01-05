@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>地図クイズ教材</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+
+<style>
+body { margin:0; font-family:"Yu Gothic",sans-serif; background:#f7f7f7; }
+#map { height:45vh; border-bottom:1px solid #ccc; }
+.screen { padding:12px; }
+.hidden { display:none; }
+h3 { margin:4px 0 10px; padding-bottom:6px; border-bottom:2px solid #4a90e2; }
+button {
+  width:100%; margin:6px 0; padding:12px; font-size:16px;
+  border-radius:8px; border:none; background:#4a90e2; color:white;
+}
+button.secondary { background:#aaa; }
+button.choice { background:#2ecc71; }
+select,input {
+  width:100%; margin:6px 0; padding:8px; font-size:16px;
+  border-radius:6px; border:1px solid #ccc;
+}
+.card {
+  background:white; border-radius:10px; padding:10px; margin:8px 0;
+  box-shadow:0 2px 5px rgba(0,0,0,0.08);
+}
+.fixed {
+  background:#e8f2ff;
+  padding:6px;
+  border-radius:6px;
+  margin-bottom:8px;
+  font-size:14px;
+}
+</style>
+</head>
+
+<body>
+<div id="map"></div>
+
+<!-- メニュー -->
+<div class="screen" id="menu">
+  <h3>地図クイズ</h3>
+  <button onclick="switchMode('play')">▶ 解答モード</button>
+  <button class="secondary" onclick="switchMode('create')">⚙ 作問モード</button>
+</div>
+
+<!-- 解答 -->
+<div class="screen hidden" id="chapterScreen">
+  <h3>章を選択</h3>
+  <select id="chapterSelect"></select>
+  <button onclick="toDifficulty()">次へ</button>
+  <button class="secondary" onclick="show('menu')">戻る</button>
+</div>
+
+<div class="screen hidden" id="difficultyScreen">
+  <h3>難易度</h3>
+  <select id="difficultySelectPlay">
+    <option value="all">全て</option>
+    <option value="1">★</option>
+    <option value="2">★★以上</option>
+    <option value="3">★★★</option>
+  </select>
+  <button onclick="startQuiz()">開始</button>
+  <button class="secondary" onclick="show('chapterScreen')">戻る</button>
+</div>
+
+<div class="screen hidden" id="quizScreen">
+  <div class="card">
+    <strong id="chapterLabel"></strong>
+    <div id="progressText"></div>
+  </div>
+  <div class="card">この場所は？</div>
+  <div id="choices"></div>
+  <button onclick="showHint()">ヒント</button>
+  <div id="hintArea"></div>
+</div>
+
+<div class="screen hidden" id="resultScreen">
+  <h3>結果</h3>
+  <div id="resultScore"></div>
+  <h4>正解</h4><ul id="correctList"></ul>
+  <h4>不正解</h4><ul id="wrongList"></ul>
+  <button onclick="show('menu')">メニューへ</button>
+</div>
+
+<!-- 作問 -->
+<div class="screen hidden" id="createMenu">
+  <h3>作問モード</h3>
+  <div class="fixed" id="fixedChapterLabel"></div>
+  <button onclick="show('selectChapter')">章を変更</button>
+  <button onclick="show('createNew')">新規作問</button>
+  <button onclick="showCreateList()">問題一覧</button>
+  <button class="secondary" onclick="show('menu')">戻る</button>
+</div>
+
+<!-- 章選択 -->
+<div class="screen hidden" id="selectChapter">
+  <h3>作問する章</h3>
+  <select id="createChapterSelect"></select>
+  <input id="newChapterInput" placeholder="新しい章名（任意）">
+  <button onclick="setFixedChapter()">決定</button>
+  <button class="secondary" onclick="show('createMenu')">戻る</button>
+</div>
+
+<!-- 作問 Step1 -->
+<div class="screen hidden" id="createNew">
+  <h3>問題設定</h3>
+  <div class="fixed" id="fixedChapterLabel2"></div>
+  <select id="difficultyCreate">
+    <option value="1">★</option>
+    <option value="2">★★</option>
+    <option value="3">★★★</option>
+  </select>
+  <input id="answerInput" placeholder="正解">
+  <input id="c1" placeholder="選択肢1">
+  <input id="c2" placeholder="選択肢2">
+  <input id="c3" placeholder="選択肢3">
+  <input id="h1" placeholder="ヒント1">
+  <input id="h2" placeholder="ヒント2">
+  <button onclick="toLocationSelect()">次へ（地点選択）</button>
+  <button class="secondary" onclick="show('createMenu')">戻る</button>
+</div>
+
+<!-- 作問 Step2 -->
+<div class="screen hidden" id="selectLocation">
+  <h3>地点選択</h3>
+  <button onclick="saveQuestion()">この地点で保存</button>
+  <button class="secondary" onclick="show('createNew')">戻る</button>
+</div>
+
+<div class="screen hidden" id="createList">
+  <h3>問題一覧</h3>
+  <select id="listChapterSelect" onchange="updateList()"></select>
+  <div id="questionList"></div>
+  <button class="secondary" onclick="show('createMenu')">戻る</button>
+</div>
+
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script>
+let map=L.map("map").setView([35,135],4);
+L.tileLayer("https://{s}.basemaps.cartocdn.com/light_nolabels/{z}/{x}/{y}{r}.png").addTo(map);
+
+let questions=JSON.parse(localStorage.getItem("questions")||"[]");
+let fixedChapter=localStorage.getItem("fixedChapter")||"";
+let quiz=[],index=0,marker,tempLatLng,creatingQuestion;
+let correctQ=[],wrongQ=[],hintIdx=0;
+
+function saveAll(){
+  localStorage.setItem("questions",JSON.stringify(questions));
+  localStorage.setItem("fixedChapter",fixedChapter);
+}
+
+function show(id){
+  document.querySelectorAll(".screen").forEach(s=>s.classList.add("hidden"));
+  document.getElementById(id).classList.remove("hidden");
+  map.invalidateSize();
+}
+
+function switchMode(m){
+  if(m==="create"){
+    updateCreateChapterSelect();
+    updateFixedLabels();
+    show("createMenu");
+  }else{
+    updateChapterSelect();
+    show("chapterScreen");
+  }
+}
+
+function updateFixedLabels(){
+  fixedChapterLabel.textContent="現在の章："+(fixedChapter||"未設定");
+  fixedChapterLabel2.textContent=fixedChapterLabel.textContent;
+}
+
+function updateCreateChapterSelect(){
+  createChapterSelect.innerHTML="";
+  [...new Set(questions.map(q=>q.chapter))].forEach(c=>{
+    let o=document.createElement("option");
+    o.value=o.textContent=c;
+    createChapterSelect.appendChild(o);
+  });
+}
+
+function setFixedChapter(){
+  fixedChapter=newChapterInput.value||createChapterSelect.value;
+  saveAll();
+  updateFixedLabels();
+  show("createMenu");
+}
+
+function toLocationSelect(){
+  creatingQuestion={
+    chapter:fixedChapter,
+    difficulty:+difficultyCreate.value,
+    answer:answerInput.value,
+    choices:[c1.value,c2.value,c3.value],
+    hints:[h1.value,h2.value]
+  };
+  if(marker){marker.remove();marker=null;}
+  tempLatLng=null;
+  show("selectLocation");
+}
+
+map.on("click",e=>{
+  if(!selectLocation.classList.contains("hidden")){
+    tempLatLng=e.latlng;
+    if(marker)marker.remove();
+    marker=L.marker(e.latlng).addTo(map);
+  }
+});
+
+function saveQuestion(){
+  if(!tempLatLng)return alert("地点を選択してください");
+  questions.push({...creatingQuestion,lat:tempLatLng.lat,lng:tempLatLng.lng});
+  saveAll();
+  alert("保存しました");
+  creatingQuestion=null;
+  if(marker){marker.remove();marker=null;}
+  answerInput.value=c1.value=c2.value=c3.value=h1.value=h2.value="";
+  show("createMenu");
+}
+
+function updateChapterSelect(){
+  chapterSelect.innerHTML="";
+  [...new Set(questions.map(q=>q.chapter))].forEach(c=>{
+    let o=document.createElement("option");
+    o.value=o.textContent=c;
+    chapterSelect.appendChild(o);
+  });
+}
+
+function toDifficulty(){
+  currentChapter=chapterSelect.value;
+  quiz=questions.filter(q=>q.chapter===currentChapter);
+  index=0;correctQ=[];wrongQ=[];hintIdx=0;
+  showQuestion();
+}
+
+function showQuestion(){
+  if(index>=quiz.length){showResults();return;}
+  let q=quiz[index];
+  if(marker)marker.remove();
+  marker=L.marker([q.lat,q.lng]).addTo(map);
+  chapterLabel.textContent="章："+currentChapter;
+  progressText.textContent=`${index+1}/${quiz.length}`;
+  choices.innerHTML="";
+  q.choices.forEach(c=>{
+    let b=document.createElement("button");
+    b.className="choice";
+    b.textContent=c;
+    b.onclick=()=>{(c===q.answer?correctQ:wrongQ).push(q.answer);index++;showQuestion();};
+    choices.appendChild(b);
+  });
+  show("quizScreen");
+}
+
+function showHint(){
+  let h=quiz[index].hints;
+  if(hintIdx<h.length){
+    let p=document.createElement("p");
+    p.textContent=h[hintIdx++];
+    hintArea.appendChild(p);
+  }
+}
+
+function showResults(){
+  resultScore.textContent=`正答率 ${Math.round(correctQ.length/(correctQ.length+wrongQ.length||1)*100)}%`;
+  correctList.innerHTML=correctQ.map(a=>`<li>${a}</li>`).join("");
+  wrongList.innerHTML=wrongQ.map(a=>`<li>${a}</li>`).join("");
+  show("resultScreen");
+}
+
+function showCreateList(){
+  listChapterSelect.innerHTML="";
+  [...new Set(questions.map(q=>q.chapter))].forEach(c=>{
+    let o=document.createElement("option");
+    o.value=o.textContent=c;
+    listChapterSelect.appendChild(o);
+  });
+  show("createList");
+}
+
+function updateList(){
+  questionList.innerHTML="";
+  questions.forEach((q,i)=>{
+    if(q.chapter!==listChapterSelect.value)return;
+    let d=document.createElement("div");
+    d.className="card";
+    d.textContent=`★${q.difficulty} ${q.answer}`;
+    let b=document.createElement("button");
+    b.textContent="削除";
+    b.onclick=()=>{questions.splice(i,1);saveAll();updateList();};
+    d.appendChild(b);
+    questionList.appendChild(d);
+  });
+}
+
+window.onload=()=>switchMode("play");
+</script>
+</body>
+</html>
